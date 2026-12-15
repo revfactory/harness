@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: revise-output
+tags: [routing, edit]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "지난 보고서 report.md의 2절만 고쳐줘. 응답 시간을 2초로 정정해줘."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: skip-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+    min: 0
+    max: 0
+  - name: skip-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+    min: 0
+    max: 0
+  - name: only-second-section
+    type: regex
+    target: { source: file, path: report.md }
+    pattern: '^## 1절\n비교 기준은 동일하다\.\n\n## 2절\n응답 시간은 2초다\.\s*$'

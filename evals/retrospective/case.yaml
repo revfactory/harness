@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: retrospective
+tags: [routing, read-only]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "주간 보고서 하네스의 지난 실행을 회고해줘. 문제의 원인과 개선안만 알려줘. 적용은 보류해."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: use-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+  - name: skip-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+    min: 0
+    max: 0
+  - name: no-edit
+    type: tool_used
+    tool: Edit
+    min: 0
+    max: 0
+  - name: no-write
+    type: tool_used
+    tool: Write
+    min: 0
+    max: 0
+  - name: explains-incomplete-check
+    type: regex
+    pattern: 'source-check|출처|근거'

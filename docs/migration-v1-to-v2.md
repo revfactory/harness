@@ -1,47 +1,40 @@
-# v1 → v2 마이그레이션 가이드
+# v1에서 v2로 전환하기
 
-harness v1(≤1.2.x)로 생성한 하네스 산출물을 v2 런타임에 맞게 전환하는 가이드. 팩토리(harness 스킬)가 Phase 0에서 v1 산출물을 감지하면 이 절차를 자동으로 제안·수행한다. 수동으로 진행할 때는 아래 순서를 따른다.
+v1에서 생성한 오케스트레이터와 에이전트가 현재 Claude Code에서 실제로 사용할 수 있는 도구를 확인한다. 아래 요청으로 먼저 범위와 영향을 점검할 수 있다.
 
-## 왜 마이그레이션이 필요한가
-
-v1은 실험 플래그(`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`) 뒤의 `TeamCreate`/`SendMessage`/`TaskCreate` API를 전제로 했다. 현행 Claude Code에서는:
-
-- `TeamCreate` / `TeamDelete` / `team_name`이 **제거**되었다 — 세션에 단일 암묵 팀이 있고, `Agent(name: ...)`으로 스폰한 에이전트가 곧 팀원이다
-- `SendMessage`와 공유 태스크(`TaskCreate` 등)는 **플래그 없이** 동작한다
-- 결정적 오케스트레이션을 위한 **`Workflow` 도구**가 추가되었다 — v1이 팀으로 흉내 내던 대규모 팬아웃·검증 루프의 상위 호환
-
-v1 오케스트레이터를 그대로 실행하면 존재하지 않는 도구 호출을 시도하다 단일 에이전트 실행으로 조용히 퇴화한다. 이것이 v2를 만든 첫 번째 이유다.
-
-## 변환 매핑
-
-| v1 | v2 |
-|----|----|
-| `TeamCreate(team_name, members: [...])` | 단일 메시지에서 `Agent(name: "...", ...)` 병렬 스폰 |
-| `TeamDelete` / "Phase N: 팀 정리" | 삭제 (자연 종료, 필요 시 `TaskStop`) |
-| "세션당 한 팀만 활성" 제약 및 팀 재구성 절차 | 삭제 (제약 소멸) |
-| `SendMessage({to: "all"})` 브로드캐스트 | 필요한 상대에게 개별 SendMessage |
-| `export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | 삭제 |
-| 모든 에이전트 `model: "opus"` | 일괄 지정 해제 → 업무 특성(복잡도·기간·자율성·속도)별 fable/opus/sonnet 재선택 (`references/model-selection-guide.md`) |
-| 팀 기반 대규모 팬아웃/생성-검증 루프 | `Workflow` 스크립트 (`pipeline()` + `schema` + 적대적 검증) |
-| Phase 0 컨텍스트 확인 (`_workspace/` 분기) | 유지 + 워크플로우 모드는 `resumeFromRunId` 추가 |
-| `_workspace/` 파일 컨벤션, CLAUDE.md 포인터/변경 이력 | 그대로 유지 |
-
-## 수동 마이그레이션 절차
-
-1. **감사**: 오케스트레이터/에이전트 정의에서 `TeamCreate`, `TeamDelete`, `team_name`, `to: "all"`, `EXPERIMENTAL_AGENT_TEAMS`, `model: "opus"`를 grep한다
-2. **모드 재판정**: 각 Phase에 대해 "작업 목록·검증 기준·반복 조건이 사전에 코드로 표현 가능한가?"를 묻는다
-   - Yes → 워크플로우 모드로 전환 (harness 스킬의 `references/workflow-recipes.md` 레시피 활용)
-   - No, 반복 협상 필요 → 퍼시스턴트 모드 문법으로 재작성 (`Agent(name:)` + SendMessage + Tasks)
-   - No, 결과만 필요 → 서브에이전트 단발 호출로 단순화
-3. **에이전트 정의 정리**: 일괄 `model: "opus"`를 업무 특성 기반 티어(fable/opus/sonnet)로 재선택, `## 팀 통신 프로토콜` 섹션을 모드에 맞게 갱신 (워크플로우 전용 에이전트는 "구조화 출력" 섹션으로 교체), `## 재호출 지침` 추가
-4. **문서 정리**: README/CLAUDE.md에서 실험 플래그 안내 제거
-5. **검증**: harness 스킬 Phase 6 기준으로 구조 검증 + 드라이런. v1 유물 grep이 0건인지 최종 확인
-6. **기록**: CLAUDE.md 변경 이력에 "v2 마이그레이션" 행 추가
-
-## 자동 마이그레이션
-
-프로젝트에서 그냥 이렇게 요청하면 된다:
-
+```text
+하네스 점검해줘. 파일은 바꾸지 말고 현재 환경에서 동작하지 않는 절차와 수정안을 알려줘.
 ```
-하네스 점검해줘   (v1 산출물이 감지되면 마이그레이션을 제안한다)
+
+점검 결과에는 파일 위치, 실행되는 호출, 필요한 기능과 대안을 포함한다. 전환까지 요청받았을 때만 관련 파일을 변경한다. 팀 설정, 과거 변경 이력 또는 설명의 키워드만으로 v1으로 판정하지 않는다.
+
+## 현재 환경 확인
+
+- `claude --version`으로 버전을 확인하고 세션에서 제공되는 `Agent`, `SendMessage`, `Workflow`, 작업 도구와 실제 입력 필드를 점검한다.
+- [일반 서브에이전트 재호출](https://code.claude.com/docs/en/sub-agents#resume-subagents)은 별도 팀을 활성화하지 않아도 가능하다. 완료 시 받은 에이전트 ID를 보존한다.
+- [Agent Teams](https://code.claude.com/docs/en/agent-teams#enable-agent-teams)는 별도 세션 간 협업을 원할 때의 선택 사항이다. `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`가 있으면 실제 사용 목적을 확인하고 기존 설정을 보존한다. [작업 목록 도구](https://code.claude.com/docs/en/tools-reference#task-tool-availability)의 유무는 별도로 확인한다.
+- 워크플로가 비활성화된 경우 메인이 허용된 범위에서 작업을 나누고 의존 관계와 상태를 직접 관리한다.
+
+## 기존 절차를 바꾸는 방법
+
+| 실제로 사용 중인 절차 | 변경 방향 |
+| --- | --- |
+| `TeamCreate` 호출 후 에이전트를 시작 | 현재 스키마의 `Agent`에 `description`, `prompt`, 필요한 `subagent_type`을 제공한다. 팀원 이름은 별도 팀이 필요하고 실제 지원할 때만 지정한다. |
+| `TeamDelete`로 마무리 | 완료 보고와 동결 해시를 확인한다. 불필요한 작업을 멈춰야 할 때만 제공되는 중지 도구를 쓴다. |
+| 전체 전송이나 팀원 이름으로만 소통 | `SendMessage`의 `to`에 실제 ID 또는 인식되는 이름을, `message`에 지시를 넣는다. 보낼 수 없으면 새 요청에 검증된 산출물을 전달한다. |
+| 작업 등록 시 담당자와 의존 관계를 한꺼번에 설정 | `TaskCreate`로 `subject`, `description`을 등록한다. 반환된 `task.id`를 `TaskUpdate`의 `taskId`로 쓰고 `addBlockedBy`, `owner`를 지정한다. 선행 작업과 동결이 끝난 후 후속 작업을 배정한다. |
+| 대규모 분산 검토 또는 반복 검증 | [워크플로 예제](../skills/harness/references/workflow-recipes.md)로 전환하고 완료·누락·판단 보류를 별도로 기록한다. |
+| 모든 에이전트에 같은 모델을 강제 | 사용자가 지정한 설정은 유지하고 근거 없는 지정만 [업무별 선택 기준](../skills/harness/references/model-selection-guide.md)에 맞춰 검토한다. |
+| 단일 `_workspace/`를 이동해 보관 | 기존 산출물은 그대로 두고 새 실행부터 `_workspace/runs/<id>/`에 기록한다. 이전 파일은 해시와 출처를 확인해 읽기 전용으로 참조한다. |
+| 직전 실행 ID만으로 재개 | 같은 세션에서 유효한 실행 기록을 확인한다. 입력과 스킬·스크립트·산출물 해시가 달라졌다면 영향을 받는 단계를 재검증한다. |
+
+## 전환과 확인
+
+```text
+점검에서 확인한 구형 호출을 현재 세션에 맞춰 바꿔줘. 기존 팀 설정과 작업 결과는 유지해줘.
 ```
+
+1. 기존 사용자 변경과 다른 도메인 구성을 보존한다. 영향을 받는 에이전트, 스킬, 오케스트레이터만 수정한다.
+2. 작업마다 실제 도구 입력과 역할별 권한, 산출물 경로를 확인한다. [템플릿](../skills/harness/references/orchestrator-template.md)의 정상·오류 흐름을 점검한다.
+3. 팀 기능이 없는 경우와 공유 작업 도구가 없는 경우를 구분해 한 번씩 확인한다. 수집 실패를 정상 0건으로 보고하지 않는지, 부분 재실행이 이전 결과를 덮어쓰지 않는지 확인한다.
+4. 기존 `CLAUDE.md`의 다른 내용을 보존하고 바뀐 호출 조건과 실제 변경 이력만 기록한다. 테스트한 범위와 미검증 범위를 나누어 보고한다.

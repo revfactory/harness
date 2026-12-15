@@ -80,9 +80,9 @@ QA 에이전트에는 구성 요소를 **서로 대조하는 검증**을 반드�
 
 ## 3. QA 에이전트 설계 원칙
 
-### 3-1. 모든 도구를 쓸 수 있는 에이전트 유형을 선택한다
+### 3-1. 검토와 실행 검증에 필요한 권한을 구분한다
 
-QA 에이전트가 `Explore` 유형이면 파일을 읽는 작업만 할 수 있다. QA를 제대로 수행하려면 `Grep`으로 패턴을 찾고, 스크립트를 실행해 결과를 자동으로 대조하며, 필요하면 코드를 수정할 수 있어야 한다. `general-purpose` 또는 모든 도구를 쓸 수 있는 사용자 정의 유형을 선택하고, 에이전트 정의에 “검증 → 보고 → 수정 요청” 절차를 명시한다.
+정적 검토자는 `Read, Glob, Grep`만 사용하고 발견한 내용을 반환한다. 프로젝트 파일과 산출물에 직접 쓰지 않는다. 파일 기록과 수정 요청 전달은 리더가 맡는다. 검증 스크립트를 실행해야 한다면 해당 실행을 허용한 별도 역할에 맡기고, 필요한 도구가 없으면 미검증 항목으로 남긴다. 범용 셸을 추가하면 읽기 전용이라는 보장이 사라진다.
 
 ### 3-2. 체크리스트에는 존재 여부보다 대조 결과를 담는다
 
@@ -105,32 +105,22 @@ QA를 전체 구현이 끝난 뒤에만 실행하면 버그가 쌓여 수정 비
 
 ## 4. 워크플로로 수행하는 QA(v2)
 
-검증할 연결 지점을 목록으로 만들 수 있다면 QA 과정도 워크플로로 구성할 수 있다.
+검증할 연결 지점을 입력과 소비자 경로로 분리해 나열한다. [검증 스크립트](../assets/review.js)를 생성하는 오케스트레이터의 `scripts/review.js`로 복사하고 `args.dimensions`에 각 쌍의 ID와 경로, 비교 조건을 넣는다. 예시는 다음과 같다.
 
-```javascript
-// 연결 지점을 나누어 검사 → 발견한 항목마다 반대 관점에서 재검증
-const FINDINGS = { type: 'object', required: ['findings'], properties: {
-  findings: { type: 'array', items: { type: 'object',
-    required: ['title', 'file', 'evidence'], properties: {
-      title: { type: 'string' }, file: { type: 'string' }, evidence: { type: 'string' } } } } } }
-const VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
-  status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
-  reason: { type: 'string' } } }
-const boundaries = args.boundaries  // 사전 조사로 추출: [{api: '...', consumer: '...'}, ...]
-const found = await pipeline(
-  boundaries,
-  b => agent(`양쪽을 함께 읽고 계약 불일치를 찾아라: ${b.api} ↔ ${b.consumer}`,
-    { agentType: 'qa-inspector', phase: '검사', schema: FINDINGS }),
-  r => parallel((r?.findings ?? []).map(f => () =>
-    agent(`이 불일치가 실제 실행 오류를 일으키는지 반대 관점에서 검증하라: ${JSON.stringify(f)}`,
-      { phase: '재검증', schema: VERDICT }).then(verdict => ({ ...f, verdict }))))
-)
-const confirmed = found.flat().filter(Boolean)
-  .filter(f => f.verdict?.status === 'confirmed')
-return { confirmed }
+```json
+{
+  "dimensions": [
+    {
+      "key": "project-list",
+      "agentType": "qa-inspector",
+      "prompt": "api/projects.ts와 hooks/useProjects.ts를 읽고 응답 형식과 클라이언트의 기대 타입이 다른지 대조하라. 파일을 바꾸지 말고 근거를 반환하라."
+    }
+  ],
+  "verifierType": "qa-inspector"
+}
 ```
 
-발견한 항목을 반대 관점에서 다시 검증하고 `confirmed` 판정만 남기면, 그럴듯해 보이지만 실제로는 문제가 아닌 지적을 걸러낼 수 있다. 따라서 최종 QA 보고서에 담긴 지적을 더 신뢰할 수 있다.
+각 후보는 별도 호출로 재검증한다. 원래 대상 수와 `coverage.completed`를 대조하고 `missing`의 ID, 단계와 사유를 보고한다. `confirmed`는 근거가 확인된 결함, `refuted`는 기각, `uncertain`은 판단 보류, `unverified`는 미검증이다. 미검증이나 판단 보류가 있으면 해당 검사를 통과 처리하지 않는다. Workflow를 쓸 수 없으면 리더가 같은 기준으로 대조한다.
 
 ## 5. 검증 체크리스트 템플릿
 
@@ -168,7 +158,8 @@ return { confirmed }
 ```markdown
 ---
 name: qa-inspector
-description: "명세 준수 여부와 통합 정합성, 디자인 품질을 검증하는 QA 에이전트다."
+description: "웹 앱의 명세와 구현, API와 소비자 타입을 파일 변경 없이 대조하는 QA 검토자다."
+tools: Read, Glob, Grep
 ---
 
 # QA 에이전트
@@ -191,9 +182,9 @@ description: "명세 준수 여부와 통합 정합성, 디자인 품질을 검�
 | DB → API → UI | DB 테이블의 열 이름 | API 응답 필드 → 타입 정의 |
 
 ## 보고 및 수정 요청 절차
-- 문제를 발견하면 담당 에이전트에게 곧바로 구체적인 수정 사항을 요청한다(파일:줄 번호 + 수정 방법).
-- 연결 지점에서 문제가 생겼다면 양쪽 담당 에이전트에게 모두 알린다.
-- 리더에게는 통과, 실패, 미검증 항목을 구분한 검증 보고서를 보낸다.
+- 결함의 양쪽 경로와 줄 번호, 대조 근거, 수정 제안을 반환한다. 리더가 담당자에게 전달한다.
+- 일반 검토는 통과·실패·판단 보류·미검증을 구별한다. 워크플로에서는 지정된 수집 또는 판정 스키마로 반환한다.
+- 근거를 읽을 수 없으면 누락된 경로와 이유를 밝힌다. 직접 파일을 수정하거나 셸을 실행하지 않는다.
 ```
 
 ---

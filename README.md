@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-2.1.0-brightgreen.svg" alt="Version">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-2.2.0-brightgreen.svg" alt="Version 2.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Claude_Code-Plugin-purple.svg" alt="Claude Code Plugin">
   <img src="https://img.shields.io/badge/Execution_Modes-3-teal.svg" alt="3 Execution Modes">
@@ -24,15 +24,12 @@
 
 v2 is a ground-up rebuild for the current Claude Code multi-agent runtime:
 
-- **Three native execution modes.** v1 knew two modes built on the experimental `TeamCreate` API, which no longer exists. v2 targets what actually ships today:
-  1. **Workflow orchestration** — deterministic scripts (`pipeline()` / `parallel()` / schemas / budgets) for fan-outs, verification loops, and large-scale runs
-  2. **Persistent agent collaboration** — named agents + `SendMessage` + shared task lists, with context retained across turns
-  3. **Sub-agent delegation** — lightweight one-shot parallel dispatch
-- **Workflow-native quality patterns.** Adversarial verification, judge panels, loop-until-dry, multi-modal sweeps, completeness critics — codified so generated harnesses filter out plausible-but-wrong output.
-- **No experimental flags.** The `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` dependency is gone entirely.
+- **Three execution modes.** Use a workflow for a repeatable sequence, resume a specialist for follow-up questions, or delegate independent tasks once.
+- **Traceable verification.** Combine duplicate findings from different sources, verify each unique candidate once, and report missing inputs, failed checks, and inconclusive verdicts separately.
+- **Session-aware collaboration.** Resume a subagent by ID. Separate [Agent Teams](https://code.claude.com/docs/en/agent-teams#enable-agent-teams) are optional. The lead tracks dependencies when shared task tools are unavailable.
 - **Sane model policy.** v1 pinned every agent to `model: "opus"`. v2 selects a tier per agent — fable / opus / sonnet — based on the task's complexity, duration, autonomy, and latency needs, and forbids unjustified blanket pins.
-- **`/harness:evolve` actually ships.** The evolution mechanism v1 only documented is now a real skill: it captures the delta between your initial and current harness, generalizes feedback, and feeds it back into agents/skills/orchestrators.
-- **v1 migration built in.** The factory detects v1 artifacts (`TeamCreate`, `TeamDelete`, experimental flags) and offers a mechanical migration path.
+- **Feedback and revisions.** Ask `/harness:evolve` for a retrospective or request a change. It compares revisions on the same inputs and reports any unmeasured cases.
+- **v1 migration.** An audit identifies obsolete calls and proposes changes. An audit alone leaves project files unchanged.
 
 ## Core features
 
@@ -66,17 +63,26 @@ Phase 7: Maintenance — evolution via /harness:evolve
 
 ### As global skills
 
+Run these commands from the repository root for a first installation. Check for personal skills with the same names before copying.
+
 ```shell
-cp -r skills/harness ~/.claude/skills/harness
-cp -r skills/evolve ~/.claude/skills/harness-evolve
+mkdir -p ~/.claude/skills
+cp -R skills/harness ~/.claude/skills/harness
+cp -R skills/evolve ~/.claude/skills/harness-evolve
 ```
 
-No environment variables or experimental flags required.
+| Installation | Build or audit | Retrospective |
+| --- | --- | --- |
+| Marketplace | `/harness:harness` | `/harness:evolve` |
+| Personal skills copied above | `/harness` | `/harness-evolve` |
+
+Availability of [workflows](https://code.claude.com/docs/en/workflows) and [task tools](https://code.claude.com/docs/en/tools-reference#task-tool-availability) depends on the session.
 
 ## Usage
 
 ```
 하네스 구성해줘
+audit the harness and list improvements without changing any files
 build a harness for this project
 design an agent team for <domain>
 ```
@@ -92,10 +98,10 @@ After using a generated harness:
 | Mode | Primitive | When |
 |------|-----------|------|
 | **Workflow orchestration** | `Workflow` scripts | Control flow is deterministic: enumerable fan-outs, verification loops, large scale, structured outputs |
-| **Persistent agents** | `Agent(name:)` + `SendMessage` + tasks | Long-lived specialists that keep context; iterative feedback and negotiation |
-| **Sub-agent delegation** | one-shot `Agent` calls | Fire-and-forget parallel work; results only |
+| **Persistent agents** | Agent ID + `SendMessage`, optional team and shared tasks | Specialists who revise work together across several rounds |
+| **Sub-agent delegation** | one-shot `Agent` calls | Independent tasks whose results the lead collects once |
 
-The factory picks the mode from the **shape of the control flow**, not from team size — and mixes modes per phase when that fits better.
+Harness picks a mode for each phase based on its dependencies and the tools available in the session.
 
 ## Generated artifacts
 
@@ -108,13 +114,17 @@ your-project/
 │   │   └── qa.md
 │   └── skills/          # skills (how) + one orchestrator (who-when-in-what-order)
 │       ├── analyze/SKILL.md
-│       └── build/SKILL.md
+│       ├── build/SKILL.md
+│       └── project-orchestrator/
+│           ├── SKILL.md
+│           └── scripts/  # Optional review and reuse checks
+├── _workspace/runs/     # Per-run records and intermediate artifacts
 └── CLAUDE.md            # minimal pointer: trigger rule + change history
 ```
 
 ## Migrating from v1
 
-See [docs/migration-v1-to-v2.md](docs/migration-v1-to-v2.md). Summary: remove `TeamCreate`/`TeamDelete`/broadcast/flag references, convert fan-outs to Workflow scripts, rewrite remaining collaboration with named agents + `SendMessage`, drop blanket `model: "opus"` pins. The factory automates this when it detects v1 artifacts (Phase 0).
+Start with “audit my harness” and request the changes you want to apply. The [migration guide](docs/migration-v1-to-v2.md) covers preserving existing settings and verifying the transition.
 
 ## Prior results (v1)
 

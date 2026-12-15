@@ -62,10 +62,10 @@
 
 ### 3-1. 두 실행을 비교하는 방법
 
-테스트 프롬프트마다 서브에이전트 두 명을 한 메시지에서 **동시에 실행**한다.
+동일한 입력·모델·도구·판정 기준을 사용한다. 각각 깨끗한 작업 폴더에서 실행한다. 두 실행이 파일을 공유하거나 서로의 결과를 읽을 가능성이 있으면 격리된 환경을 준비한다. 한쪽의 지시가 다른 쪽에 주입되지 않는지 확인하고, 확인할 수 없으면 비교의 한계를 표시한다.
 
-- **스킬 적용 실행(With-skill)**: 스킬을 읽은 뒤 작업하고 결과를 `_workspace/iteration-N/eval-{id}/with_skill/outputs/`에 저장한다.
-- **기준 실행(Baseline)**: 같은 프롬프트를 스킬 없이 처리하고 결과를 `_workspace/iteration-N/eval-{id}/without_skill/outputs/`에 저장한다.
+- **현재 스킬**은 `with_skill/outputs/`에 저장한다.
+- **비교 기준**은 `baseline/outputs/`에 저장한다. 사례마다 같은 기준을 적용한다.
 
 ### 3-2. 기준 실행을 정하는 방법
 
@@ -76,87 +76,105 @@
 
 ### 3-3. 실행 시간과 토큰 사용량 기록
 
-서브에이전트의 완료 알림이 오면 `total_tokens`와 `duration_ms`를 **곧바로** 저장한다. 두 값은 완료 알림을 받는 시점에만 확인할 수 있으며 나중에는 복구할 수 없다.
+실행에 실제로 제공되는 토큰 사용량과 소요 시간, 사용 모델을 수집한다. 누락된 값은 0으로 채우지 말고 미측정으로 기록한다.
 
 <a id="4-워크플로우-기반-ab-v2"></a>
 
 ## 4. 워크플로로 A/B 테스트 실행(v2)
 
-테스트 사례가 세 건 이상이거나 여러 차례 반복해서 검증해야 한다면 A/B 테스트 자체를 워크플로 스크립트로 만든다. 사용자가 테스트 실행에 동의했을 때만 사용한다.
+반복 검증에 워크플로를 사용할 수 있다. 사용자가 실행을 요청하고 예산과 평가 대상이 정해진 경우에만 실행한다. 결과가 외부에 반영되는 동작은 고정 자료로 대체한다.
+
+- `args.mode`를 신규 스킬이면 `new`, 기존 스킬 개선이면 `update`로 명시한다. 기존 스킬의 기준 사본은 수정 전에 참조 파일과 함께 검색 경로 밖에 보존한다.
+- `args.ws`는 다른 평가와 겹치지 않는 실행 폴더다. 사례마다 `id`, `prompt`, `assertions`, `skillPath`를 제공한다. `update`는 다른 경로의 `baselineSkillPath`도 필요하다. `eval_metadata.json`을 읽었다면 고유한 `eval_name`을 `id`로 쓴다. `withSkillSlot`은 생략하면 A와 B를 번갈아 쓴다.
+- 신규 비교의 기준 실행은 스킬 자동 호출을 방지할 수 있는 환경에서 진행한다. 예제는 역할별 지시와 출력 경로를 분리한다. 파일 접근과 스킬 로딩 자체의 격리가 필요하면 독립 세션에서 두 버전을 실행하고 동일 기준으로 평가한다.
 
 ```javascript
 export const meta = {
   name: 'skill-ab-test',
-  description: '스킬 적용 실행과 기준 실행을 마친 뒤 익명으로 채점한다',
+  description: '동일 입력의 두 실행을 익명으로 비교하고 미측정 사유를 보존한다',
   phases: [{ title: '실행' }, { title: '채점' }],
 }
-const RUN_RESULT = { type: 'object', required: ['saved', 'files'], properties: {
-  saved: { type: 'boolean' },
-  files: { type: 'array', minItems: 2, items: { type: 'string', minLength: 1 } } } }
-const SLOT_GRADE = { type: 'object', required: ['expectations', 'summary'], properties: {
-  expectations: { type: 'array', items: { type: 'object',
-    required: ['text', 'passed', 'evidence'], properties: {
-      text: { type: 'string' }, passed: { type: 'boolean' }, evidence: { type: 'string' } } } },
-  summary: { type: 'object', required: ['passed', 'failed', 'total', 'pass_rate'], properties: {
-    passed: { type: 'integer' }, failed: { type: 'integer' }, total: { type: 'integer' },
-    pass_rate: { type: 'number' } } } } }
-const GRADE = { type: 'object', required: ['A', 'B', 'comparison'], properties: {
-  A: SLOT_GRADE,
-  B: SLOT_GRADE,
+const RUN = { type: 'object', required: ['saved', 'files'], properties: {
+  saved: { type: 'boolean' }, files: { type: 'array', items: { type: 'string' } } } }
+const SLOT = { type: 'object', required: ['expectations'], properties: {
+  expectations: { type: 'array', items: { type: 'object', required: ['text', 'passed', 'evidence'],
+    properties: { text: { type: 'string' }, passed: { type: 'boolean' }, evidence: { type: 'string' } } } } } }
+const GRADE = { type: 'object', required: ['available', 'reason'], properties: {
+  available: { type: 'boolean' }, reason: { type: 'string' }, A: SLOT, B: SLOT,
   comparison: { type: 'object', required: ['preferred', 'reason'], properties: {
-    preferred: { type: 'string', enum: ['A', 'B', 'tie'] },
-    reason: { type: 'string' } } } } }
+    preferred: { type: 'string', enum: ['A', 'B', 'tie'] }, reason: { type: 'string' } } } } }
+const cases = Array.isArray(args?.evals) ? args.evals : []
+const nonempty = s => typeof s === 'string' && s.trim().length > 0
+const ids = cases.map(e => e?.id)
+if (!cases.length || cases.length > 333 || !nonempty(args.ws) ||
+    !['update', 'new'].includes(args.mode) || ids.some(id => !nonempty(id) || !/^[a-z0-9][a-z0-9_-]*$/i.test(id)) ||
+    new Set(ids.map(id => id.toLowerCase())).size !== cases.length) {
+  return { status: 'failed', error: 'mode, ws, 고유한 사례 1~333개를 확인하세요.',
+    summary: { total: cases.length, graded: 0, unmeasured: cases.length }, results: [],
+    skipped: ids.map((id, index) => ({ evalId: id ?? null, index, reason: 'invalid_input' })) }
+}
+const rows = await pipeline(cases, async (e, _, i) => {
+  if (!nonempty(e.skillPath) || !nonempty(e.prompt) || !Array.isArray(e.assertions) ||
+      !e.assertions.length || !e.assertions.every(nonempty) ||
+      (e.withSkillSlot != null && !['A', 'B'].includes(e.withSkillSlot)))
+    return { reason: 'invalid_case' }
+  if (args.mode === 'update' && (!nonempty(e.baselineSkillPath) || e.baselineSkillPath === e.skillPath))
+    return { reason: 'missing_baseline' }
 
-const results = await pipeline(
-  args.evals,   // [{id, prompt, assertions, skillPath, withSkillSlot: 'A' | 'B'}]
-  e => {
-    const withSkillSlot = e.withSkillSlot === 'B' ? 'B' : 'A'
-    const baselineSlot = withSkillSlot === 'A' ? 'B' : 'A'
-    return parallel([
-      () => agent(
-        `${e.prompt}\n\n먼저 ${e.skillPath}를 읽고 따르라. 산출물은 ${args.ws}/${e.id}/with_skill/outputs/에 저장하고, 같은 파일을 ${args.ws}/${e.id}/blind/${withSkillSlot}/outputs/에도 저장하라. 저장한 파일 경로를 모두 반환하라.`,
-        { label: `적용:${e.id}`, phase: '실행', schema: RUN_RESULT }),
-      () => agent(
-        `${e.prompt}\n\n산출물은 ${args.ws}/${e.id}/without_skill/outputs/에 저장하고, 같은 파일을 ${args.ws}/${e.id}/blind/${baselineSlot}/outputs/에도 저장하라. 저장한 파일 경로를 모두 반환하라.`,
-        { label: `기준:${e.id}`, phase: '실행', schema: RUN_RESULT }),
-    ])
-  },
-  (runs, e) => {
-    const completed = (runs ?? []).filter(Boolean)
-    if (completed.length !== 2 || completed.some(r => !r.saved || r.files.length < 2)) {
-      log(`${e.id}: 스킬 적용 실행과 기준 실행의 산출물이 모두 준비되지 않아 채점을 건너뜁니다.`)
-      return null
-    }
-    return agent(
-      `${args.ws}/${e.id}/blind/A/outputs/와 ${args.ws}/${e.id}/blind/B/outputs/의 산출물이 모두 있는지 먼저 확인하라. 두 경로 중 하나라도 비어 있으면 채점하지 말고 실패 이유를 보고하라. 두 산출물이 모두 있으면 A와 B를 각각 채점하고 더 나은 쪽을 A, B, tie 가운데 하나로 판정하라. 익명성을 지키기 위해 eval_metadata.json, with_skill/, without_skill/은 열지 마라. 검증 조건: ${JSON.stringify(e.assertions)}`,
-      { label: `채점:${e.id}`, phase: '채점', schema: GRADE })
-      .then(grade => {
-        if (!grade) log(`${e.id}: 익명 채점 결과를 받지 못해 이 사례를 건너뜁니다.`)
-        return grade
-      })
+  const slot = e.withSkillSlot ?? (i % 2 ? 'B' : 'A')
+  const other = slot === 'A' ? 'B' : 'A'
+  const dir = `${args.ws}/eval-${e.id}`
+  const baseline = args.mode === 'update' ? `먼저 ${e.baselineSkillPath}를 읽고 그 버전만 따르라.` :
+    '평가 대상 스킬을 읽거나 호출하지 않고 처리하라.'
+  const execute = (label, instruction, folder, side) => agent(
+    `${instruction}\n${e.prompt}\n다른 실행 결과는 읽지 마라. 결과를 ${dir}/${folder}/outputs/와 ${dir}/blind/${side}/outputs/에 같은 이름과 내용으로 저장하라. files에 위 경로 형식으로 두 폴더의 모든 결과 파일을 나열하라.`,
+    { label: `${label}:${e.id}`, phase: '실행', schema: RUN })
+  const [current, reference] = await parallel([
+    () => execute('적용', `먼저 ${e.skillPath}를 읽고 그 버전만 따르라.`, 'with_skill', slot),
+    () => execute('기준', baseline, 'baseline', other),
+  ])
+  function ready(r, folder, side) {
+    if (r?.saved !== true || !Array.isArray(r.files) || !r.files.every(nonempty)) return false
+    const prefix = `${dir}/${folder}/outputs/`, blind = `${dir}/blind/${side}/outputs/`
+    const files = new Set(r.files)
+    const names = [...files].filter(p => p.startsWith(prefix)).map(p => p.slice(prefix.length))
+    return names.length > 0 && names.length * 2 === files.size &&
+      names.every(n => n.split('/').every(s => s && s !== '.' && s !== '..') && files.has(blind + n))
   }
-)
-const mapped = results.map((grade, index) => {
-  if (!grade) return null
-  const e = args.evals[index]
-  const withSkillSlot = e.withSkillSlot === 'B' ? 'B' : 'A'
-  const baselineSlot = withSkillSlot === 'A' ? 'B' : 'A'
-  return {
-    evalId: e.id,
-    withSkill: grade[withSkillSlot],
-    baseline: grade[baselineSlot],
-    comparison: {
-      preferred: grade.comparison.preferred === 'tie'
-        ? 'tie'
-        : grade.comparison.preferred === withSkillSlot ? 'with_skill' : 'baseline',
-      reason: grade.comparison.reason,
-    },
+  const applied = ready(current, 'with_skill', slot), baselineReady = ready(reference, 'baseline', other)
+  if (!applied || !baselineReady) {
+    return { reason: !applied && !baselineReady ? 'both_failed' :
+      !applied ? 'with_skill_failed' : 'baseline_failed' }
   }
-}).filter(Boolean)
-return { results: mapped }
+  const grade = await agent(
+    `${dir}/blind/A/outputs/와 ${dir}/blind/B/outputs/만 읽어라. 한쪽이 비었으면 available=false와 사유를 반환하라. 두 결과가 있으면 available=true, A, B, comparison을 반환하라. 양쪽 모두 각 조건을 순서대로 text에 그대로 옮기고 passed와 구체적인 evidence를 기록하라. 조건: ${JSON.stringify(e.assertions)}`,
+    { label: `채점:${e.id}`, phase: '채점', schema: GRADE })
+  if (grade?.available !== true) return { reason: grade?.reason || 'grading_failed' }
+  const valid = g => Array.isArray(g?.expectations) && g.expectations.length === e.assertions.length &&
+    g.expectations.every((x, k) => x?.text === e.assertions[k] && typeof x.passed === 'boolean' && nonempty(x.evidence))
+  if (!valid(grade.A) || !valid(grade.B) || !['A', 'B', 'tie'].includes(grade.comparison?.preferred) ||
+      !nonempty(grade.comparison.reason)) return { reason: 'invalid_grade' }
+  function summarize({ expectations }) {
+    const passed = expectations.filter(x => x.passed).length, total = expectations.length
+    return { expectations, summary: { passed, failed: total - passed, total, pass_rate: passed / total } }
+  }
+  const choice = grade.comparison.preferred
+  return { withSkill: summarize(grade[slot]), baseline: summarize(grade[other]),
+    comparison: { preferred: choice === 'tie' ? 'tie' : choice === slot ? 'with_skill' : 'baseline',
+      reason: grade.comparison.reason } }
+})
+const results = [], skipped = []
+cases.forEach((e, i) => {
+  const row = rows[i]
+  if (row?.comparison) results.push({ evalId: e.id, ...row })
+  else skipped.push({ evalId: e.id, reason: row?.reason || 'execution_failed' })
+})
+const summary = { total: cases.length, graded: results.length, unmeasured: skipped.length }
+log(`전체 ${summary.total}건, 비교 ${summary.graded}건, 미측정 ${summary.unmeasured}건`)
+return { status: !results.length ? 'failed' : skipped.length ? 'partial' : 'complete', summary, results, skipped }
 ```
 
-메인 에이전트는 테스트 사례마다 `withSkillSlot`을 A와 B로 번갈아 지정한다. 채점자는 중립적인 `blind/A/`와 `blind/B/` 경로만 읽으므로 어느 쪽에 스킬을 적용했는지 알 수 없다. 두 실행의 산출물이 모두 준비된 사례만 채점하며, 채점이 끝나면 메인 에이전트가 A/B 결과를 스킬 적용 실행과 기준 실행에 다시 대응시킨다. 대응시킨 결과는 각 실행 디렉터리의 `grading.json`에 저장한다. 테스트 사례 한 건이 끝나는 즉시 채점을 시작하므로 모든 사례가 끝날 때까지 기다릴 필요도 없다. 스킬을 수정한 뒤 `resumeFromRunId`로 다시 실행하면 변경되지 않은 사례는 캐시 결과를 사용해 건너뛴다.
+메인은 `results`의 두 버전별 점수와 근거를 `grading.json`에 저장한다. 전체 사례 수와 비교 완료·미측정 수의 합이 같아야 한다. `skipped`는 ID와 사유를 별도로 보고한다. 수정 전후에 경로가 같아도 파일 내용이 다르면 새 평가를 실행한다. 이전 캐시에서 같은 결과를 가져오면 개선을 측정할 수 없다.
 
 <a id="5-정량적-평가-assertion-기반-채점"></a>
 
@@ -241,7 +259,7 @@ return { results: mapped }
 1. 평가 요청 20개를 학습용(Train) 60%와 시험용(Test) 40%로 나눈다.
 2. 현재 `description`의 호출 정확도를 측정한다.
 3. 실패한 사례를 분석해 `description`을 개선한다.
-4. **시험용 데이터(Test set)**의 결과를 기준으로 성능이 가장 좋은 `description`을 고른다. 학습용 데이터의 결과를 기준으로 고르면 과적합이 생긴다.
+4. 학습용 사례 안에서 후보를 비교한다. 시험용 사례는 마지막에 한 번만 평가해 반복 선택에 따른 과적합을 줄인다.
 5. 이 과정을 최대 다섯 차례 반복한다.
 
 > 화면 없이 실행하는 헤드리스 방식(`claude -p`)을 자동화한 스크립트로 검사한다. 토큰을 많이 사용하므로 스킬이 충분히 안정된 뒤 마지막 단계에서 실행한다.
@@ -251,12 +269,12 @@ return { results: mapped }
 ## 9. 테스트 작업 디렉터리 구조
 
 ```
-_workspace/
+_workspace/runs/<id>/
 ├── iteration-1/
 │   ├── eval-descriptive-name/
 │   │   ├── eval_metadata.json
 │   │   ├── with_skill/    (outputs/ + timing.json + grading.json)
-│   │   ├── without_skill/ (outputs/ + timing.json + grading.json)
+│   │   ├── baseline/      (outputs/ + timing.json + grading.json)
 │   │   └── blind/         (A/outputs/ + B/outputs/)
 │   └── benchmark.json
 ├── iteration-2/

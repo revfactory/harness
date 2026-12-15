@@ -1,7 +1,7 @@
 <!--
 Thanks for sending a PR! Please fill in the sections below so reviewers can move fast.
 
-See CONTRIBUTING.md for branch naming, commit conventions, and SLAs.
+See CONTRIBUTING.md for test commands and the PR checklist.
 -->
 
 ## Summary
@@ -22,7 +22,7 @@ See CONTRIBUTING.md for branch naming, commit conventions, and SLAs.
 - [ ] Skill / meta-skill logic
 - [ ] Agent template(s)
 - [ ] Plugin manifest (`.claude-plugin/plugin.json`, `marketplace.json`)
-- [ ] Documentation (`README.md`, `README_KO.md`, `README_JA.md`, `docs/`)
+- [ ] Documentation (`README.md`, `README_KO.md`, `docs/`)
 - [ ] `CHANGELOG.md`
 - [ ] CI / GitHub Actions
 - [ ] Tests
@@ -32,7 +32,9 @@ See CONTRIBUTING.md for branch naming, commit conventions, and SLAs.
 
 <!-- What did you run locally? Paste output or describe. -->
 
-- [ ] `npx markdownlint '**/*.md'` passes
+- [ ] `node --test tests/*.test.mjs` passes
+- [ ] Strict plugin, marketplace and skill validation passes
+- [ ] If triggers changed, describe which evals ran and which remain unmeasured
 - [ ] Manual repro of the change works as expected
 - [ ] New unit / integration tests added (if applicable)
 - [ ] N/A — explain below
@@ -46,7 +48,7 @@ See CONTRIBUTING.md for branch naming, commit conventions, and SLAs.
 
 ## SemVer impact
 
-<!-- See CONTRIBUTING.md § Commit Message Convention. Choose one. -->
+<!-- Choose one. -->
 
 - [ ] **Patch** — bug fix, no API change (`fix:`)
 - [ ] **Minor** — additive, backward-compatible (`feat:`)

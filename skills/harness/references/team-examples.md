@@ -30,59 +30,37 @@
 **선택 이유:** 세계관, 인물, 줄거리가 서로 어긋나지 않도록 실시간으로 조정해야 하므로 각 전문가가 이전 대화 맥락을 기억해야 한다. 반면 검토자는 서로 독립된 관점으로 결과만 전달하면 되므로 서브에이전트로 충분하다.
 
 ```
-1단계(지속형 에이전트): Agent(name: "worldbuilder") + Agent(name: "character-designer")
-               + Agent(name: "plot-architect") 병렬 실행
-               → TaskCreate(세계관·인물·줄거리, 서로의 의존 관계 명시)
+1단계(지속형 에이전트): worldbuilder, character-designer, plot-architect를 병렬 호출
+               → 각 역할의 에이전트 ID 기록
+               → 리더가 의존 관계와 진행 상태 기록(공유 작업 목록은 사용 가능할 때만)
                → 리더가 중계: worldbuilder가 사회 구조 확정
                  → SendMessage로 character-designer에 전달
                  → 인물의 직업군이 세계관과 충돌하면 SendMessage로
                    worldbuilder에 조정 요청
                  이전 맥락이 남아 있으므로 "아까 정한 계급 구조에서
                  상인 계층만 수정"처럼 일부만 고치라고 지시할 수 있다.
-2단계(서브에이전트): prose-stylist 한 번 호출 → _workspace/에 저장된 산출물 세 개를 읽고 집필
+2단계(서브에이전트): prose-stylist 한 번 호출 → 실행 폴더에 저장된 산출물 세 개를 읽고 집필
 3단계(서브에이전트 병렬): science-consultant + continuity-manager가 각각 검토
-4단계(지속형 에이전트): 한 번만 호출한 prose-stylist에는 SendMessage를 보낼 수 없다.
-                 2단계에서 name을 붙여 실행했다면 검토 결과를 반영하라고 지시할 수 있다.
-                 수정이 반복될 것으로 보이면 처음부터 name을 붙인다.
+4단계(후속 수정): 2단계의 에이전트 ID나 이름으로 SendMessage를 보내 검토 결과를 반영한다.
 ```
 
-수정 요청을 다시 보낼 가능성이 있는 에이전트에는 처음 실행할 때부터 `name`을 붙인다. 한 번만 호출한 에이전트는 이전 대화 맥락을 이어서 사용할 수 없다.
+에이전트 ID와 산출물 경로를 함께 남긴다. 같은 세션에서 다시 호출할 수 없다면 이전 초안과 수정 범위를 새 작업자에게 전달한다.
 
 ## 예시 3: 종합 코드 검토 — 워크플로 조율
 
-**구성:** 분산·통합 + 적대적 검증
+검토 관점이 여러 개면 `../assets/review.js`를 생성할 오케스트레이터의 `scripts/review.js`로 복사한다. 워크플로에 전달할 `args`의 예다.
 
-**선택 이유:** 보안·성능·구조·테스트처럼 검토 관점을 미리 정할 수 있고, 찾은 항목을 각각 다시 검증하는 절차도 코드로 표현할 수 있다.
-
-```javascript
-// 관점별 검토 → 찾은 항목마다 적대적 검증
-// 전체 검토를 기다리지 않는다. 보안 검토가 끝나면 성능 검토가 진행 중이어도
-// 보안 영역에서 찾은 문제를 바로 검증한다.
-const FINDINGS = { type: 'object', required: ['findings'], properties: {
-  findings: { type: 'array', items: { type: 'object',
-    required: ['title', 'file', 'evidence'], properties: {
-      title: { type: 'string' }, file: { type: 'string' }, evidence: { type: 'string' } } } } } }
-const VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
-  status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
-  reason: { type: 'string' } } }
-const results = await pipeline(
-  [
-    { key: 'security', prompt: '보안 관점에서 검토하라.' },
-    { key: 'perf', prompt: '성능 관점에서 검토하라.' },
-    { key: 'arch', prompt: '구조 관점에서 검토하라.' },
-    { key: 'test', prompt: '테스트 관점에서 검토하라.' },
-  ],
-  d => agent(d.prompt, { phase: '검토', schema: FINDINGS }),
-  r => parallel((r?.findings ?? []).map(f => () =>
-    agent(`다음 발견을 검증하라. 근거가 충분하면 confirmed, 명백히 반박되면 refuted, 판단하기 어려우면 uncertain으로 판정하라: ${JSON.stringify(f)}`,
-      { phase: '검증', schema: VERDICT })
-      .then(verdict => ({ ...f, verdict }))))
-)
-const confirmed = results.flat().filter(Boolean)
-  .filter(f => f.verdict?.status === 'confirmed')
+```json
+{
+  "dimensions": [
+    { "key": "performance", "prompt": "변경된 부분의 성능을 검토하라." },
+    { "key": "architecture", "prompt": "모듈 간 의존 관계를 검토하라." },
+    { "key": "tests", "prompt": "변경된 동작의 테스트 누락을 찾아라." }
+  ]
+}
 ```
 
-v1에서는 검토자끼리 `SendMessage`로 발견을 공유하는 지속형 팀을 썼다. 위 예시처럼 발견한 항목 한 건만으로 검증할 수 있으면 해당 항목의 근거를 프롬프트에 충분히 담아 곧바로 검증한다. 다른 관점의 발견과 비교해야 한다면 전체 검토 결과를 모은 뒤 동기화 장벽을 두고 검증한다. 설계 방향을 두고 토론해야 하는 등 실시간 대화가 꼭 필요한 경우에만 지속형 에이전트를 쓴다.
+각 프롬프트에 실제 검토 경로와 범위를 넣는다. 같은 파일·제목·근거가 여러 관점에서 나오면 출처를 합치고 한 번만 검증한다. `confirmed`와 함께 `coverage`, `missing`, `unverified`, `uncertain`, `refuted`를 확인한다. 판단이 필요한 쟁점만 지속형 협업으로 넘긴다.
 
 ## 예시 4: 대규모 코드 마이그레이션 — 지속형 감독자 협업 또는 워크플로 조율
 
@@ -93,36 +71,58 @@ v1에서는 검토자끼리 `SendMessage`로 발견을 공유하는 지속형 �
 작업 묶음을 미리 정할 수 있으면 워크플로를 쓴다.
 
 ```javascript
+export const meta = {
+  name: 'migrate-and-verify',
+  description: '격리된 작업 트리에서 묶음별로 변경하고 원래 대상과 대조한다',
+  phases: [{ title: '변경' }, { title: '검증' }],
+}
 const MIGRATION_RESULT = { type: 'object', required: ['worktreePath', 'changedFiles'], properties: {
   worktreePath: { type: 'string', minLength: 1 },
   changedFiles: { type: 'array', minItems: 1, uniqueItems: true,
     items: { type: 'string', minLength: 1 } } } }
 const MIGRATION_VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
   status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
-  reason: { type: 'string' } } }
-const migrated = await pipeline(args.batches,   // 사전 조사로 복잡도를 추정한 뒤 작업 묶음을 확정한다
-  b => agent(`다음 작업 묶음을 마이그레이션하고, 격리 작업 트리의 절대 경로와 실제 변경 파일 목록을 반환하라: ${b.files.join(', ')}`,
-    { agentType: 'migrator', isolation: 'worktree', schema: MIGRATION_RESULT }),
-  (r, b) => r && agent(
-    `격리 작업 트리 ${r.worktreePath}에서 마이그레이션 대상과 실제 변경 파일을 대조해 누락과 오류를 검증하라. 원래 대상: ${b.files.join(', ')}. 실제 변경: ${r.changedFiles.join(', ')}`,
-    { agentType: 'qa-inspector', schema: MIGRATION_VERDICT })
-    .then(verdict => ({ ...r, verdict })))
-const confirmed = migrated.filter(Boolean)
-  .filter(r => r.verdict?.status === 'confirmed')
-return { confirmed }
+  reason: { type: 'string', minLength: 1 } } }
+const nonempty = s => typeof s === 'string' && s.trim().length > 0
+const files = xs => Array.isArray(xs) && xs.length && xs.every(nonempty) && new Set(xs).size === xs.length
+const batches = (Array.isArray(args?.batches) ? args.batches : [])
+  .map((b, i) => ({ id: b?.id ?? String(i + 1), files: b?.files }))
+if (!batches.length || batches.length > 500 ||
+    batches.some(b => !nonempty(b.id) || !files(b.files)) || !files(batches.flatMap(b => b.files)) ||
+    new Set(batches.map(b => b.id)).size !== batches.length) {
+  return { status: 'failed', error: 'ID와 대상 파일이 겹치지 않는 작업 묶음 1~500개가 필요합니다.', pending: batches }
+}
+
+const migrated = await pipeline(batches, async b => {
+  const change = await agent(
+    `다음 파일을 마이그레이션하고 작업 트리 절대 경로와 실제 변경 파일 목록을 반환하라. ${JSON.stringify(b.files)}`,
+    { label: `변경:${b.id}`, phase: '변경', agentType: 'migrator', isolation: 'worktree', schema: MIGRATION_RESULT })
+  if (!nonempty(change?.worktreePath) || !files(change?.changedFiles))
+    return { stage: 'migrate', reason: change == null ? 'no_result' : 'invalid_result',
+      worktreePath: change?.worktreePath, changedFiles: change?.changedFiles }
+  const { worktreePath, changedFiles } = change
+  const verdict = await agent(
+    `격리 작업 트리에서 원래 대상과 실제 변경을 대조하라. 누락이나 범위 밖 변경이 있으면 기각하고 접근할 수 없으면 판단을 보류하라. ${JSON.stringify({ expected: b.files, worktreePath, changedFiles })}`,
+    { label: `검증:${b.id}`, phase: '검증', agentType: 'qa-inspector', schema: MIGRATION_VERDICT })
+  if (!MIGRATION_VERDICT.properties.status.enum.includes(verdict?.status) || !nonempty(verdict.reason))
+    return { worktreePath, changedFiles, stage: 'verify', reason: verdict == null ? 'no_result' : 'invalid_result' }
+  return { worktreePath, changedFiles, verdict }
+})
+const groups = { confirmed: [], refuted: [], uncertain: [], missing: [] }
+for (const [i, b] of batches.entries()) {
+  const change = migrated[i]
+  if (!change?.verdict) groups.missing.push({ ...b, ...(change ?? { stage: 'migrate', reason: 'no_result' }) })
+  else groups[change.verdict.status].push({ ...b, ...change })
+}
+const status = groups.confirmed.length === batches.length ? 'complete' :
+  migrated.some(c => c?.worktreePath) ? 'partial' : 'failed'
+log(`${status} · 통과 ${groups.confirmed.length}/${batches.length}, 미완료 ${groups.missing.length}건`)
+return { status, ...groups }
 ```
 
-적대적 검증 에이전트에는 마이그레이션 결과가 있는 격리 작업 트리 경로를 반드시 전달한다. 워크플로가 끝나면 메인 에이전트가 `confirmed` 결과의 `worktreePath`를 하나씩 확인해 변경을 기준 브랜치에 병합하거나 필요한 커밋만 선별 적용한다. 충돌이 생기면 다음 작업 트리를 합치기 전에 해결하고, 통합 테스트를 통과한 뒤에만 다음 변경을 적용한다. `refuted`나 `uncertain` 결과는 병합하지 않고 누락 사유를 보고한다.
+각 묶음은 변경과 검증에 최대 두 번 호출한다. 큰 입력은 실행 전에 나누고 남은 묶음 ID를 기록한다. `confirmed`만 통합 후보로 삼는다. 메인이 실제 경로와 변경 목록을 다시 확인하고, 요청 범위 안에서 하나씩 통합한 뒤 테스트한다. 나머지는 작업 ID, 판정 근거 또는 실패 단계와 남아 있는 작업 트리 경로를 보고한다.
 
-진행 상황에 따라 작업을 다시 나눠야 하면 지속형 에이전트를 쓴다.
-
-```
-리더가 TaskCreate로 작업 묶음 등록(depends_on 포함)
-→ Agent(name: "migrator-1"), Agent(name: "migrator-2"), Agent(name: "migrator-3") 병렬 실행
-→ 완료 알림을 받을 때마다 결과 확인
-→ 실패한 작업은 SendMessage로 원인을 확인한 뒤 TaskUpdate로 다시 배정
-→ 모두 끝나면 통합 테스트
-```
+동적 배정에는 메인이 묶음별 담당자와 상태를 관리한다. Agent Teams와 공유 작업 도구를 모두 쓸 수 있으면 템플릿 B의 작업 등록·배정 순서를 따른다. 실패를 확인한 뒤 일시 오류만 한 번 다시 시도한다.
 
 ## 예시 5: 웹툰 제작 — 지속형 생성자와 단발 검토자
 
@@ -131,10 +131,10 @@ return { confirmed }
 **선택 이유:** 생성자 한 명과 검토자 한 명만 필요하다. 검토 결과를 생성자에게 최대 두 번 돌려보내면 되므로 가벼운 혼합 모드로 충분하다.
 
 ```
-1단계: Agent(name: "artist") → 패널 생성 → _workspace/panels/
-2단계: Agent(subagent_type: "webtoon-reviewer", prompt: "패널을 검토하라") 한 번 호출 → PASS/FIX/REDO 판정
-       → _workspace/review_report.md
-3단계: REDO 판정을 받은 패널만 SendMessage({to: "artist"})로 재생성 지시
+1단계: artist를 호출해 에이전트 ID 기록 → 패널 생성 → {run}/panels/
+2단계: webtoon-reviewer가 패널을 읽고 PASS/FIX/REDO 판정과 이유 반환
+       → 메인이 {run}/review_report.md에 기록
+3단계: artist의 ID로 SendMessage를 보내 FIX는 수정, REDO는 재생성 지시
        최대 두 번 반복한다. artist가 이전 맥락을 기억하므로
        "3번 패널의 구도만 수정"처럼 범위를 좁혀 지시할 수 있다.
 재시도 방침: 두 번 수정해도 통과하지 못하면 미해결 상태와 원인을 사용자에게 알린다.
@@ -148,4 +148,4 @@ return { confirmed }
 - **에이전트 정의:** `프로젝트/.claude/agents/{name}.md`에 만든다. 핵심 역할, 작업 원칙, 입력·출력 규칙, 재호출 방법, 오류 처리, 협업 방법을 반드시 적는다. 지속형 에이전트에는 통신 규칙을, 워크플로에서 쓸 에이전트에는 구조화 출력 형식을 추가한다.
 - **스킬:** `프로젝트/.claude/skills/{name}/SKILL.md`에 만들고, 필요하면 `references/`와 `scripts/`를 둔다.
 - **오케스트레이터:** 실행 모드를 반드시 적는다. `orchestrator-template.md`의 템플릿을 사용한다.
-- **중간 산출물:** `_workspace/{phase}_{agent}_{artifact}.{ext}` 형식으로 저장하고 검증이 끝난 뒤에도 남긴다.
+- **중간 산출물:** `{run}`은 `_workspace/runs/<id>/`다. `{run}/{phase}_{agent}_{artifact}.{ext}`에 저장하고 이전 실행은 보존한다.

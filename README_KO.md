@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-2.1.0-brightgreen.svg" alt="Version">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-2.2.0-brightgreen.svg" alt="버전 2.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Claude_Code-Plugin-purple.svg" alt="Claude Code Plugin">
   <img src="https://img.shields.io/badge/실행모드-3종-teal.svg" alt="3 Execution Modes">
@@ -24,15 +24,12 @@
 
 v2는 현행 Claude Code 멀티에이전트 런타임에 맞춰 바닥부터 재구축했습니다:
 
-- **3중 네이티브 실행 모드.** v1은 이제 존재하지 않는 실험적 `TeamCreate` API 위에 지어져 있었습니다. v2는 실제로 출시된 프리미티브를 대상으로 합니다:
-  1. **워크플로우 오케스트레이션** — 결정적 스크립트(`pipeline()` / `parallel()` / 스키마 / 버짓)로 팬아웃·검증 루프·대규모 실행
-  2. **퍼시스턴트 에이전트 협업** — 이름 붙인 에이전트 + `SendMessage` + 공유 태스크, 턴을 넘어 컨텍스트 유지
-  3. **서브에이전트 위임** — 경량 단발 병렬 호출
-- **워크플로우 네이티브 품질 패턴.** 적대적 검증, 심판 패널, loop-until-dry, 다각 스윕, 완전성 비평가 — 생성된 하네스가 "그럴듯하지만 틀린" 산출물을 걸러내도록 체계화.
-- **실험 플래그 완전 제거.** `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` 의존성이 사라졌습니다.
+- **실행 모드 3종.** 처리 순서와 반복 조건이 정해진 작업은 워크플로로 실행합니다. 후속 대화가 필요하면 같은 에이전트에 다시 요청하고, 독립적인 작업은 한 번씩 위임합니다.
+- **검증 결과 추적.** 여러 관점에서 같은 후보를 찾으면 출처를 합쳐 한 번만 검증합니다. 수집·검증 실패와 판단 보류를 구분하고, 처리하지 못한 항목을 보고합니다.
+- **실행 환경에 맞춘 협업.** 일반 서브에이전트는 ID로 다시 호출할 수 있습니다. 별도 [Agent Teams](https://code.claude.com/docs/en/agent-teams#enable-agent-teams)는 선택 사항이며, 공유 작업 도구를 쓸 수 없으면 메인 에이전트가 순서를 관리합니다.
 - **합리적 모델 정책.** v1은 모든 에이전트를 `model: "opus"`로 고정했습니다. v2는 업무의 복잡도·작업 기간·자율성·응답 속도에 따라 에이전트별로 fable/opus/sonnet 티어를 선택하며, 무근거 일괄 지정을 금지합니다.
-- **`/harness:evolve` 실제 출시.** v1이 문서로만 약속했던 진화 메커니즘이 실제 스킬로 제공됩니다: 초기 구성과 현재 상태의 델타를 포착하고, 피드백을 일반화하여 에이전트·스킬·오케스트레이터에 되먹입니다.
-- **v1 마이그레이션 내장.** 팩토리가 v1 산출물(`TeamCreate`, `TeamDelete`, 실험 플래그)을 감지하면 기계적 마이그레이션 경로를 제안합니다.
+- **회고와 변경 분리.** `/harness:evolve`는 실행 경험을 정리합니다. 기존 규칙 변경을 요청하면 수정 전후를 같은 입력으로 비교하고, 측정하지 못한 항목도 알립니다.
+- **v1 전환.** 실제로 사용 중인 구형 호출을 찾아 변경안을 제시합니다. 점검만 요청하면 파일을 변경하지 않습니다.
 
 ## 핵심 기능
 
@@ -66,16 +63,25 @@ Phase 7: 운영/유지보수 — 진화는 /harness:evolve
 
 ### 글로벌 스킬로 직접 설치
 
+저장소 루트에서 처음 설치할 때 사용합니다. 같은 이름의 개인 스킬이 있으면 먼저 내용을 확인하세요.
+
 ```shell
-cp -r skills/harness ~/.claude/skills/harness
-cp -r skills/evolve ~/.claude/skills/harness-evolve
+mkdir -p ~/.claude/skills
+cp -R skills/harness ~/.claude/skills/harness
+cp -R skills/evolve ~/.claude/skills/harness-evolve
 ```
 
-환경 변수나 실험 플래그가 필요 없습니다.
+| 설치 방식 | 구축·점검 | 실행 회고 |
+| --- | --- | --- |
+| 마켓플레이스 | `/harness:harness` | `/harness:evolve` |
+| 위 경로에 직접 설치 | `/harness` | `/harness-evolve` |
+
+처음 사용한다면 [빠른 시작](docs/quickstart.md)을 참고하세요. [워크플로](https://code.claude.com/docs/en/workflows)와 [공유 작업 도구](https://code.claude.com/docs/en/tools-reference#task-tool-availability)의 제공 여부는 세션에 따라 달라집니다.
 
 ## 사용법
 
 ```
+하네스 개선 사항만 정리해줘
 하네스 구성해줘
 하네스 설계해줘
 이 프로젝트에 맞는 에이전트 팀 구축해줘
@@ -92,10 +98,10 @@ cp -r skills/evolve ~/.claude/skills/harness-evolve
 | 모드 | 프리미티브 | 언제 |
 |------|-----------|------|
 | **워크플로우 오케스트레이션** | `Workflow` 스크립트 | 제어 흐름이 결정적: 열거 가능한 팬아웃, 검증 루프, 대규모, 구조화 출력 |
-| **퍼시스턴트 에이전트** | `Agent(name:)` + `SendMessage` + 태스크 | 컨텍스트를 유지하는 장기 전문가, 반복 피드백·협상 |
+| **지속형 에이전트** | 에이전트 ID + `SendMessage`, 선택적으로 팀과 공유 작업 | 컨텍스트를 유지하는 장기 전문가, 반복 피드백·협상 |
 | **서브에이전트 위임** | 단발 `Agent` 호출 | 결과만 필요한 병렬 위임 |
 
-팩토리는 팀 크기가 아니라 **제어 흐름의 형태**로 모드를 선택하며, Phase별로 모드를 섞는 하이브리드도 지원합니다.
+하네스는 단계마다 작업 간 의존 관계와 현재 세션에서 쓸 수 있는 도구를 확인해 실행 모드를 선택합니다.
 
 ## 산출물
 
@@ -108,13 +114,17 @@ cp -r skills/evolve ~/.claude/skills/harness-evolve
 │   │   └── qa.md
 │   └── skills/          # 스킬 (어떻게) + 오케스트레이터 1개 (누가 언제 어떤 순서로)
 │       ├── analyze/SKILL.md
-│       └── build/SKILL.md
+│       ├── build/SKILL.md
+│       └── project-orchestrator/
+│           ├── SKILL.md
+│           └── scripts/  # 검토와 재사용 확인이 필요할 때 추가
+├── _workspace/runs/     # 실행별 기록과 중간 산출물
 └── CLAUDE.md            # 최소 포인터: 트리거 규칙 + 변경 이력
 ```
 
 ## v1에서 마이그레이션
 
-[docs/migration-v1-to-v2.md](docs/migration-v1-to-v2.md) 참조. 요약: `TeamCreate`/`TeamDelete`/브로드캐스트/플래그 참조 제거 → 팬아웃을 워크플로우 스크립트로 전환 → 남은 협업을 이름 붙인 에이전트 + `SendMessage`로 재작성 → 일괄 `model: "opus"` 고정 해제. 팩토리가 v1 산출물을 감지하면 이 과정을 자동화합니다 (Phase 0).
+“하네스 점검해줘”로 현재 구성을 먼저 확인하고 원하는 변경을 요청하세요. [전환 가이드](docs/migration-v1-to-v2.md)에 기존 설정 보존과 단계별 검증 방법을 정리했습니다.
 
 ## 선행 연구 결과 (v1)
 

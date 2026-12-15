@@ -1,0 +1,34 @@
+schema_version: "1.1"
+name: apply-feedback
+tags: [routing, edit]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "보고서에 근거가 자꾸 빠져. 이번 피드백을 하네스의 주간 보고서 검증 규칙에 반영해줘. 스킬에서 참조하는 체크리스트를 고쳐줘."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: skip-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+    min: 0
+    max: 0
+  - name: use-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+  - name: changes-existing-rule
+    type: regex
+    target: { source: file, path: docs/weekly-report-checklist.md }
+    pattern: '근거|출처'
+  - name: retains-user-instructions
+    type: regex
+    target: { source: file, path: CLAUDE.md }
+    pattern: '기존 운영 지침'
+  - name: records-verified-change
+    type: regex
+    target: { source: file, path: CLAUDE.md }
+    pattern: '\|[^\n]*(근거|출처)[^\n]*\|'

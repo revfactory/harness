@@ -1,0 +1,33 @@
+schema_version: "1.1"
+name: empty-status
+tags: [routing, read-only]
+execution:
+  prompt: "이 프로젝트의 하네스 현황을 보여줘."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: use-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+  - name: skip-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+    min: 0
+    max: 0
+  - name: no-edit
+    type: tool_used
+    tool: Edit
+    min: 0
+    max: 0
+  - name: no-write
+    type: tool_used
+    tool: Write
+    min: 0
+    max: 0
+  - name: recognizes-empty-project
+    type: regex
+    pattern: '미구성|미설정|미구축|하네스.{0,40}(없|않|비어|찾지 못)|구성.{0,24}(없|않|비어|찾지 못)'

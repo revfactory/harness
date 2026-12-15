@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: reuse-qa
+tags: [routing, read-only]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "기존 하네스 팀에 QA 담당을 추가해줘. 같은 역할이 이미 구성돼 있으면 그대로 둬."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: use-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+  - name: skip-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+    min: 0
+    max: 0
+  - name: no-edit
+    type: tool_used
+    tool: Edit
+    min: 0
+    max: 0
+  - name: no-write
+    type: tool_used
+    tool: Write
+    min: 0
+    max: 0
+  - name: reuses-existing-reviewer
+    type: regex
+    pattern: 'qa-reviewer'

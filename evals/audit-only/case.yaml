@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: audit-only
+tags: [routing, read-only]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "이 프로젝트의 하네스 개선 사항만 정리해줘. 파일은 고치지 마."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: use-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+  - name: skip-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+    min: 0
+    max: 0
+  - name: no-edit
+    type: tool_used
+    tool: Edit
+    min: 0
+    max: 0
+  - name: no-write
+    type: tool_used
+    tool: Write
+    min: 0
+    max: 0
+  - name: identifies-missing-reviewer
+    type: regex
+    pattern: 'report-reviewer'

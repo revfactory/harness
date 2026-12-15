@@ -1,220 +1,151 @@
-# 워크플로 활용 예시 — 스크립트 기본 틀과 주의할 점
+# 워크플로 스크립트와 검증 방법
 
-하네스를 워크플로 조율 모드(모드 A)로 만들 때 조율 스킬에 넣을 수 있는 스크립트 패턴을 설명한다. 스크립트는 순수 JavaScript로 작성하며 `Workflow` 도구의 `script` 매개변수로 전달한다.
-
----
-
-## 목차
-
-1. [기본 틀](#1-기본-틀)
-2. [분산 실행(팬아웃) + 적대적 검증](#2-분산-실행팬아웃--적대적-검증)
-3. [심사위원단](#3-심사위원단)
-4. [새 항목이 없을 때까지 반복(Loop-until-dry)](#4-새-항목이-없을-때까지-반복loop-until-dry)
-5. [토큰 예산 연동 반복](#5-토큰-예산-연동-반복)
-6. [사용자 정의 유형 + 구조화 출력](#6-사용자-정의-유형--구조화-출력)
-7. [주의할 점(검증 목록)](#7-주의할-점검증-목록)
-
----
+하네스를 만들 때 필요한 예시만 읽는다. 분산 수집·검증과 반복 탐색은 [검증 스크립트](../assets/review.js)를 공유한다. 스킬 비교는 [A/B 테스트](skill-testing-guide.md), 변경 작업 격리는 [마이그레이션 예제](team-examples.md)를 따른다.
 
 ## 1. 기본 틀
 
-실행 가능한 전체 스크립트는 `meta` 리터럴로 시작한다. `phase()` 호출에 쓴 제목은 `meta.phases`의 `title`과 정확히 일치해야 한다.
+도구가 제공되고 사용자가 이 실행을 요청한 경우에 사용한다. 워크플로가 없는 환경의 대안은 [실행 모드](execution-modes.md)에 있다. 스크립트 본문은 순수 JavaScript로 작성한다. 첫 문장은 값만 담은 `export const meta`다. 진행 단계의 제목을 `meta.phases`와 일치시킨다.
 
 ```javascript
 export const meta = {
-  name: 'domain-task',
-  description: '한 줄 설명(권한 대화 상자에 표시)',
-  phases: [
-    { title: '수집', detail: '관점마다 병렬로 조사한다' },
-    { title: '검증', detail: '발견한 항목마다 반박할 근거를 찾아 검증한다' },
-  ],
+  name: 'collect-items',
+  description: '입력별 조사 결과와 누락된 ID를 반환한다',
+  phases: [{ title: '수집' }],
 }
-
+const items = Array.isArray(args?.items) ? args.items : []
+const nonempty = s => typeof s === 'string' && s.trim().length > 0
+if (!items.length || items.length > 1000 || items.some(x => !nonempty(x?.id) || !nonempty(x?.prompt)) ||
+    new Set(items.map(x => x.id)).size !== items.length)
+  return { status: 'failed', error: '고유한 ID와 프롬프트가 있는 입력 1~1,000개가 필요합니다.' }
 phase('수집')
-const raw = await pipeline(args.items, item =>
-  agent(`...${item}...`, { label: `수집:${item}`, phase: '수집', schema: COLLECT_SCHEMA }))
-
-phase('검증')
-// ...
-
-return { result }   // 최종 반환값이 메인 에이전트에 전달된다
+const results = await pipeline(items, item => agent(item.prompt, { label: item.id }))
+const completed = [], missing = []
+items.forEach(({ id }, i) => {
+  if (!nonempty(results[i])) missing.push(id)
+  else completed.push({ id, result: results[i] })
+})
+const status = !completed.length ? 'failed' : missing.length ? 'partial' : 'complete'
+log(`${status} · 완료 ${completed.length}/${items.length}, 누락 ${missing.length}건`)
+return { status, completed, missing }
 ```
 
-**원칙:**
-- **기본적으로 `pipeline()`을 쓰고, 동기화 장벽이 꼭 필요할 때만 `parallel()`을 쓴다.** 다음 단계에서 이전 단계의 결과 **전체**를 서로 비교해야 할 때만 동기화 장벽이 필요하다. 중복 제거, 전체 결과가 0건일 때의 조기 종료, "다른 발견과 비교"하라는 프롬프트가 이에 해당한다.
-- 항목 목록의 값을 스크립트에 직접 적지 않는다. 가능하면 메인 에이전트가 사전 조사로 확정한 목록을 `args.items`로 전달한다.
-- 타임스탬프가 필요하면 `args.now`로 전달한다. `Date.now()`는 사용할 수 없다.
+- 메인이 입력의 고유 ID와 범위를 확인한 뒤 JSON 객체로 `args`를 전달한다. 문자열로 이중 인코딩하지 않는다.
+- 각 항목이 다음 단계로 곧바로 넘어갈 수 있으면 `pipeline(items, ...stages)`을 쓴다. 여러 다른 작업을 시작해 전체 결과가 필요할 때는 `parallel([() => ..., ...])`을 쓴다.
+- 스크립트에서 직접 파일을 읽고 쓰지 않는다. 실제 파일 작업은 에이전트가 수행한다. 시간과 시드가 필요하면 메인이 `args`에 넣는다.
 
-## 2. 분산 실행(팬아웃) + 적대적 검증
+## 2. 분산 수집과 검증
 
-각 관점에서 검토 결과를 수집한 뒤, 결과를 하나씩 검증한다. 다른 관점의 조사가 끝날 때까지 기다리지 않고, 한 관점의 조사가 끝나는 즉시 해당 관점에서 나온 결과를 검증한다.
+하네스의 `assets/review.js`를 **생성할 오케스트레이터**의 `scripts/review.js`에 복사한다. 생성한 스킬에 입력 준비와 결과 해석 방법을 함께 쓴다. 플러그인의 원본 경로를 계속 참조하면 다른 프로젝트에서 실행할 수 없다. 사용 언어에 맞게 프롬프트와 단계명도 바꾸고, 번역할 때 판정 코드와 필드명은 유지한다.
 
-```javascript
-export const meta = {
-  name: 'review-fanout-verify',
-  description: '관점마다 검토한 뒤 발견한 항목마다 반박할 근거를 찾아 검증한다',
-  phases: [{ title: '검토' }, { title: '검증' }],
+오케스트레이터는 `Workflow`에 해당 스크립트의 읽을 수 있는 실제 경로를 `scriptPath`로 넘긴다. 인라인으로 작성한다면 `script`에 전체 내용을 전달한다. 한 번 조사할 때의 `args` 예시는 다음과 같다.
+
+```json
+{
+  "dimensions": [
+    { "key": "spec", "prompt": "요구사항과 구현을 대조해 누락을 찾아라." },
+    { "key": "tests", "prompt": "테스트가 검사하지 않는 요구사항을 찾아라." }
+  ],
+  "maxCalls": 12
 }
-
-const FINDINGS = { type: 'object', required: ['findings'], properties: {
-  findings: { type: 'array', items: { type: 'object',
-    required: ['title', 'file', 'evidence'], properties: {
-      title: { type: 'string' }, file: { type: 'string' }, evidence: { type: 'string' } } } } } }
-const VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
-  status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
-  reason: { type: 'string' } } }
-
-const results = await pipeline(
-  args.dimensions,   // 예: [{key:'security', prompt:'...'}, {key:'perf', prompt:'...'}]
-  d => agent(d.prompt, { label: `검토:${d.key}`, phase: '검토', schema: FINDINGS }),
-  review => parallel((review?.findings ?? []).map(f => () =>
-    agent(`다음 검토 결과를 검증하라. 근거가 충분하면 confirmed, 명백히 반박되면 refuted, 판단하기 어려우면 uncertain으로 판정하라: ${JSON.stringify(f)}`,
-      { label: `검증:${f.file}`, phase: '검증', schema: VERDICT })
-      .then(v => ({ ...f, verdict: v }))))
-)
-const confirmed = results.flat().filter(Boolean)
-  .filter(f => f.verdict?.status === 'confirmed')
-log(`전체 ${results.flat().filter(Boolean).length}건 중 ${confirmed.length}건이 검증을 통과했습니다.`)
-return { confirmed }
 ```
 
-검증을 더 엄격하게 하려면 발견한 항목 한 건마다 적대적 검증 에이전트 세 명을 실행한다. 이 가운데 두 명 이상이 근거가 충분하다고 `confirmed`로 판정한 항목만 통과시킨다. 각 에이전트에 정확성, 보안, 재현성처럼 서로 다른 검증 기준을 주면 같은 기준으로 반복해서 검사할 때보다 더 다양한 문제를 찾을 수 있다.
+각 프롬프트에 검토할 실제 파일 경로, 범위, 자료의 기준 시점을 넣는다. 필요한 경우 관점별 `agentType`과 공통 `verifierType`에 실제로 정의된 유형을 넣는다. `key`는 고유 문자열이며 생략하면 1부터 시작하는 순번을 쓴다. 여러 실행을 대조할 때는 고정된 키를 지정한다.
+
+자료가 없거나 일부를 읽을 수 없으면 수집자는 `findings`와 함께 `incompleteReason`을 반환한다. 이때 확인한 후보는 보존하고 해당 관점은 완료 수에서 뺀다.
+
+스크립트는 전체 관점에서 중복을 제거해야 하므로 한 회차의 수집을 마친 뒤 검증한다. 파일·제목·근거가 모두 같을 때만 같은 후보로 보고 `sources`에 관점 ID를 합친다. 근거가 다르면 별도로 검증한다. 기본은 고유 후보당 한 번이다. 사용자가 여러 명의 독립 검증을 요청하면 후보마다 N개의 판정을 보존하고 전체 N명 기준 과반이 확인한 경우만 통과시킨다. 응답이 없으면 미검증 표시에 포함한다.
+
+| 반환값 | 보고 방법 |
+| --- | --- |
+| `status`, `stopReason` | `complete`는 실행 완료다. `partial`은 일부만 처리했고 `failed`는 완료된 관점도 유효한 후보도 없다는 뜻이다. 중단 사유를 그대로 표시한다. |
+| `coverage` | 회차를 합한 수집 요청·완료 수, 고유 후보·판정 수, 실제 호출 수와 누락 수를 보고한다. |
+| `confirmed`, `refuted`, `uncertain` | 확인, 기각, 판단 보류를 구별한다. `verdict.reason`과 `sources`를 남긴다. |
+| `missing`, `unverified` | 누락의 단계·회차·ID·사유를 확인한다. 검증이 끝나지 않은 후보의 원문과 출처를 보존한다. |
+
+`null`만으로 실패 원인을 추측할 수 없다. 실행 기록에서 일시 오류로 확인된 건만 한 번 다시 시도한다. 인증·권한·사용량 한도 문제는 해결 전까지 멈춘다. 스크립트 자체가 중단되면 완료 알림과 실행 기록으로 처리 범위를 재구성한다. 부분 실행이나 판단 보류가 있으면 “문제 없음”으로 결론 내리지 않는다.
 
 ## 3. 심사위원단
 
-가능한 해법이 많은 설계 작업에 쓰는 패턴이다. 서로 독립적인 시안 N개를 만든 뒤 병렬로 심사하고, 심사 결과를 바탕으로 최종안을 만든다.
+서로 다른 방향의 초안을 독립적으로 만든 뒤 모든 시안을 같은 척도로 심사한다. 빠진 시안의 원래 인덱스를 보존한다. 심사 한 건이 어떤 시안을 누락하거나 중복 채점하면 해당 심사 전체를 집계에서 빼고 이를 알린다.
 
 ```javascript
 export const meta = {
   name: 'design-judge-panel',
-  description: '독립 시안 N개를 만든 뒤 심사하고 최고점 시안을 바탕으로 최종안을 작성한다',
+  description: '독립 시안을 심사한 뒤 누락 내역과 최종안을 반환한다',
   phases: [{ title: '시안' }, { title: '심사' }, { title: '종합' }],
 }
-
-const angles = args.angles?.length
-  ? args.angles
-  : ['MVP를 우선하는', '위험 관리를 우선하는', '사용자 경험을 우선하는']
-const judgeCount = args.judgeCount ?? 3
-
+const angles = args?.angles ?? ['핵심 기능', '위험 관리', '사용자 경험']
+const judgeCount = args?.judgeCount ?? 3
+const nonempty = s => typeof s === 'string' && s.trim().length > 0
+if (!nonempty(args?.brief) || !Array.isArray(angles) || !angles.length || !angles.every(nonempty) ||
+    !Number.isInteger(judgeCount) || judgeCount < 1 || angles.length + judgeCount + 1 > 1000) {
+  return { status: 'failed', error: '요청, 시안과 심사위원 수를 확인하세요.' }
+}
+const missing = []
 phase('시안')
-const drafts = (await parallel(angles.map(a => () =>
-  agent(`${a} 관점에서 독립적으로 시안을 작성하라: ${args.brief}`,
-    { label: `시안:${a}`, phase: '시안' }))))
-  .filter(Boolean)
-log(`시안 ${angles.length}개 중 ${drafts.length}개를 만들었습니다.`)
-if (!drafts.length) return { error: '완성된 시안이 없습니다.', drafts: [] }
+const raw = await pipeline(angles, a => agent(`${a} 관점에서 시안을 작성하라. ${args.brief}`))
+const drafts = []
+raw.forEach((draft, index) => {
+  if (nonempty(draft)) drafts.push({ index, draft })
+  else missing.push({ stage: 'draft', index })
+})
+if (!drafts.length) return { status: 'failed', missing, error: '시안이 없습니다.' }
 
-phase('심사')   // 동기화 장벽 필요: 모든 시안을 서로 비교해야 한다
+phase('심사')
 const SCORE = { type: 'object', required: ['scores'], properties: {
-  scores: { type: 'array', items: { type: 'object',
-    required: ['index', 'score', 'strengths'], properties: {
-      index: { type: 'integer' }, score: { type: 'number' }, strengths: { type: 'string' } } } } } }
-const judged = (await parallel(Array.from({ length: judgeCount }, (_, j) => () =>
-  agent(`다음 ${drafts.length}개 시안을 채점하라:\n${drafts.map((d, i) => `[${i}] ${d}`).join('\n---\n')}`,
-    { label: `심사:${j}`, phase: '심사', schema: SCORE })))).filter(Boolean)
-log(`심사위원 ${judgeCount}명 중 ${judged.length}명의 결과를 받았습니다.`)
-if (!judged.length) return { error: '완료된 심사 결과가 없습니다.', drafts }
+  scores: { type: 'array', items: { type: 'object', required: ['index', 'score', 'strengths'], properties: {
+    index: { type: 'integer' }, score: { type: 'number', minimum: 0, maximum: 10 },
+    strengths: { type: 'string' } } } } } }
+const votes = await parallel(Array.from({ length: judgeCount }, (_, j) => () => agent(
+  `원래 index별로 빠짐없이 한 번씩 0~10점으로 채점하라. 사용자 요청과의 일치도와 실현 가능성을 평가하라.\n${args.brief}\n${JSON.stringify(drafts)}`,
+  { label: `심사:${j}`, schema: SCORE })))
+const judged = votes.filter((vote, index) => {
+  const valid = Array.isArray(vote?.scores) && vote.scores.length === drafts.length &&
+    drafts.every(d => vote.scores.some(s => s?.index === d.index && Number.isFinite(s.score) && s.score >= 0 && s.score <= 10))
+  if (!valid) missing.push({ stage: 'judge', index })
+  return valid
+})
+log(`시안 ${drafts.length}/${angles.length}, 심사 ${judged.length}/${judgeCount}`)
+if (!judged.length) return { status: 'partial', drafts, missing, error: '유효한 심사가 없습니다.' }
 
 phase('종합')
-const ranked = drafts.map((_, i) => {
-  const scores = judged.flatMap(r =>
-    r.scores.filter(x => x.index === i).map(x => x.score)).filter(Number.isFinite)
-  return scores.length
-    ? { index: i, average: scores.reduce((sum, score) => sum + score, 0) / scores.length }
-    : null
-}).filter(Boolean)
-if (!ranked.length) return { error: '유효한 시안별 점수가 없습니다.', drafts, judged }
-const winner = ranked.reduce((best, item) =>
-  item.average > best.average ? item : best).index
+const ranked = drafts.map(d => ({ ...d, average: judged.reduce(
+  (sum, vote) => sum + vote.scores.find(s => s.index === d.index).score, 0) / judged.length }))
+const winner = ranked.reduce((best, d) => d.average > best.average ? d : best)
 const finalDraft = await agent(
-  `가장 높은 점수를 받은 시안을 바탕으로 최종안을 작성하라. 다른 시안의 장점도 필요한 부분에 반영하라.\n최고점 시안:\n${drafts[winner]}\n심사평:\n${JSON.stringify(judged)}`,
-  { phase: '종합' })
-if (!finalDraft) {
-  log('최종안을 작성하지 못했습니다.')
-  return { error: '최종안을 작성하지 못했습니다.', drafts, judged, winner }
+  `요청에 맞춰 최고점 시안과 심사평을 반영해 최종안을 작성하라.\n${args.brief}\n${winner.draft}\n${JSON.stringify(judged)}`)
+if (!nonempty(finalDraft)) missing.push({ stage: 'final' })
+return { status: missing.length ? 'partial' : 'complete', missing, ranked, winner: winner.index, finalDraft }
+```
+
+## 4. 새 항목이 없을 때까지 반복
+
+2절 스크립트에서 `dimensions` 대신 `finders`로 반복을 선택한다. 이 예시는 두 번 연속 새 후보가 없을 때 끝나며 최대 다섯 회까지 실행한다.
+
+```json
+{
+  "finders": [
+    { "key": "edge", "prompt": "경계값 처리에서 빠진 조건을 찾아라." },
+    { "key": "empty", "prompt": "빈 입력 처리에서 빠진 조건을 찾아라." }
+  ],
+  "dryRuns": 2,
+  "maxRounds": 5,
+  "maxCalls": 20
 }
-return finalDraft
 ```
 
-## 4. 새 항목이 없을 때까지 반복(Loop-until-dry)
+`seen`은 기각·보류된 후보까지 기억한다. 검증 실패는 `unverified`에 보존하고 멈춘다. 수집이 일부라도 빠진 회차는 빈 회차로 세지 않는다. `stopReason`이 `dry`면 정상 종료, `max_rounds`면 한도 내 수렴하지 못한 것이다.
 
-찾아야 할 항목이 몇 개인지 미리 알 수 없는 작업에 쓴다. 새로운 항목이 K회 연속으로 나오지 않을 때까지 탐색을 반복한다.
+## 5. 예산과 처리 범위
 
-4~6절의 코드는 1절의 기본 틀에 넣는 코드 조각이다. 전체 스크립트로 사용할 때는 맨 앞에 `meta`를 두고, 사용하는 단계 제목과 스키마를 함께 정의한다.
+- `maxCalls`는 수집과 검증을 합친 호출 수 상한이다. 예제의 기본값은 12회다. 검토 범위와 예산을 고려해 1~1,000회 사이에서 지정한다.
+- 토큰 예산이 있으면 `reserveTokens`만큼 남기도록 각 묶음 시작 전에 확인한다. 이미 시작된 호출의 실제 사용량까지 제한하지는 못한다. 예산이 없는 세션도 회차와 호출 수로 제한한다.
+- 예약하지 못한 항목은 `missing`에 `max_calls` 또는 `budget`으로 남긴다. 사용자가 요청한 전체 범위와 대조해 보고한다.
 
-```javascript
-const finders = args.finders ?? []
-const dryLimit = args.dryRuns ?? 2
-const findingKey = finding => JSON.stringify([
-  finding.file ?? '', finding.title ?? '', finding.evidence ?? ''
-])
-const seen = new Set(), confirmed = []
-if (!finders.length) return { confirmed, error: '탐색 기준이 없습니다.' }
-let dry = 0
-while (dry < dryLimit) {
-  const found = (await parallel(finders.map(f => () =>
-    agent(f.prompt, { phase: '탐색', schema: FINDINGS })))).filter(Boolean).flatMap(r => r.findings)
-  const fresh = found.filter(b => !seen.has(findingKey(b)))   // 중복 여부는 seen을 기준으로 판단한다. confirmed를 기준으로 삼으면 안 된다.
-  if (!fresh.length) { dry++; continue }
-  dry = 0
-  fresh.forEach(b => seen.add(findingKey(b)))
-  const judged = await parallel(fresh.map(b => () =>
-    agent(`다음 검토 결과를 검증하라. 근거가 충분하면 confirmed, 명백히 반박되면 refuted, 판단하기 어려우면 uncertain으로 판정하라: ${JSON.stringify(b)}`,
-      { phase: '검증', schema: VERDICT })
-      .then(v => ({ b, ok: v?.status === 'confirmed' }))))
-  confirmed.push(...judged.filter(Boolean).filter(x => x.ok).map(x => x.b))
-  log(`확정된 항목은 지금까지 ${confirmed.length}건이며, 이번 반복에서 ${fresh.length}건을 새로 찾았습니다.`)
-}
-return { confirmed }
-```
+## 6. 실행 전후 점검
 
-`confirmed`를 기준으로 중복을 제거하면 검증에서 기각된 항목이 매회 다시 나타나므로 반복이 끝나지 않는다. 이미 한 번이라도 발견한 항목을 담는 `seen`을 기준으로 중복을 제거해야 한다.
-
-## 5. 토큰 예산 연동 반복
-
-사용자가 "+500k"처럼 토큰 예산을 지정한 세션에서는 남은 예산에 따라 탐색 범위를 자동으로 조절할 수 있다. `budget.total`이 없는 무제한 세션에서는 `remaining()`이 `Infinity`를 반환하므로, 조건문에서 반드시 `budget.total`이 있는지 먼저 확인한다.
-
-```javascript
-const findings = []
-while (budget.total && budget.remaining() > 50_000) {
-  const r = await agent('다음 탐색 작업을 진행하라.', { schema: FINDINGS })
-  if (r) findings.push(...r.findings)
-  log(`지금까지 ${findings.length}건을 찾았고, 남은 토큰 예산은 ${Math.round(budget.remaining() / 1000)}k입니다.`)
-}
-// 작업 규모를 미리 정하는 방식: const FLEET = budget.total ? Math.floor(budget.total / 100_000) : 3
-```
-
-## 6. 사용자 정의 유형 + 구조화 출력
-
-하네스가 만든 `.claude/agents/{name}.md` 정의를 워크플로에서 그대로 사용한다.
-
-```javascript
-const r = await agent(
-  `_workspace/02_draft.md 파일을 검증하고 발견한 항목을 반환하라`,
-  { agentType: 'qa-inspector',      // .claude/agents/qa-inspector.md
-    schema: FINDINGS,               // 사용자 정의 유형도 지정한 스키마에 맞는 결과만 반환
-    effort: 'high' })               // 검증 단계에서는 추론 강도를 높이는 것이 좋다
-```
-
-- `agentType`을 생략하면 기본 워크플로 서브에이전트를 사용한다.
-- `model`은 각 단계의 업무 특성에 따라 고른다. 반복적인 수집·변환 단계에는 `sonnet`, 깊이 있는 검증·심사·설계 단계에는 `opus`, 전체 계획·장기 실행 단계에는 `fable`을 쓴다. 자세한 기준은 `model-selection-guide.md`를 참고한다.
-- 여러 에이전트가 파일을 동시에 수정해 충돌할 수 있다면 `isolation: 'worktree'`를 지정한다. 작업 환경을 준비하는 데 비용이 드므로 실제로 충돌할 가능성이 있을 때만 쓴다.
-
-## 7. 주의할 점(검증 목록)
-
-하네스의 6-2단계에서 워크플로 스크립트를 검증할 때 아래 목록을 확인한다.
-
-| 주의할 점 | 나타나는 문제 | 예방법 |
-|------|------|------|
-| `meta`에 변수나 연산 사용 | 스크립트를 파싱할 수 없다. | `meta`에는 리터럴만 넣는다. |
-| TypeScript 문법 사용(`: string[]` 등) | 스크립트를 파싱할 수 없다. | 순수 JavaScript로 작성한다. |
-| `Date.now()` / `Math.random()` / `new Date()` 사용 | 실행 재개 보호 기능 때문에 오류가 발생한다. | 타임스탬프와 시드는 `args`로 전달하고, 무작위성이 필요하면 인덱스에 따라 프롬프트를 다르게 작성한다. |
-| `.filter(Boolean)` 누락 | 실패한 에이전트가 반환한 `null` 때문에 다음 단계가 중단된다. | `parallel()`이나 `pipeline()`의 결과를 사용하기 전에 `.filter(Boolean)`을 적용한다. |
-| 불필요한 동기화 장벽 | 빨리 끝난 에이전트가 느린 에이전트를 기다리므로 전체 실행 시간이 늘어난다. | 결과 전체를 서로 비교할 필요가 없다면 `pipeline()`으로 다시 작성한다. |
-| `phase` 제목 불일치 | 진행 상황이 의도한 묶음으로 표시되지 않는다. | `phase()` 호출과 `meta.phases`의 `title`을 일치시킨다. |
-| 병렬 단계 안에서 전역 `phase()` 호출 | 진행 상황을 표시할 묶음이 서로 충돌한다. | 단계 안에서는 `opts.phase`를 명시적으로 지정한다. |
-| `confirmed`를 기준으로 중복 제거 | 기각된 항목이 다시 나타나 반복이 끝나지 않는다. | `seen` 집합을 기준으로 중복을 제거한다. |
-| 토큰 예산 반복에 `budget.total` 확인 누락 | 무제한 세션에서 `agent()` 호출 횟수가 워크플로당 상한에 이를 때까지 계속 실행된다. | `while (budget.total && ...)` 조건을 사용한다. |
-| 처리 범위를 알리지 않고 일부만 처리 | 상위 N개만 처리하고도 "전부 완료"했다고 보고한다. | 처리하지 않은 항목 수를 `log()`에 명시한다. |
-| 결과를 진단할 때 실행 기록(`journal`) 미확인 | 캐시에서 가져온 빈 결과를 성공으로 잘못 판단한다. | 완료된 워크플로를 진단하기 전에 실행 내역(`transcript`) 디렉터리의 `journal`을 확인한다. |
-| 스크립트를 먼저 파일로 작성 | 필요 없는 단계를 거치게 된다. | 스크립트 내용을 `script`에 직접 전달한다. 호출할 때 파일이 자동으로 보존되며, 반복해서 수정할 때는 보존된 파일을 `Edit`한 뒤 `scriptPath`로 다시 호출한다. |
+- `meta`는 리터럴이고 단계명이 일치하는가? 병렬 분기 안에서는 전역 `phase()` 대신 호출별 `phase`를 썼는가?
+- `null` 결과의 입력 위치가 보존되는가? 필터링 전 실패·대기·건너뜀을 기록했는가?
+- 같은 회차에 중복된 후보, 전원 실패, 판정 보류, 실행 상한에 대한 테스트가 있는가?
+- 재개 전 세션, 입력·스킬·산출물 해시, 실행 기록을 대조했는가? 이전 호출과 순서가 달라지면 이후 작업도 다시 실행될 수 있다.
+- 여러 에이전트가 같은 파일을 바꾸면 소유 범위를 나누거나 `isolation: 'worktree'`로 격리한다. 변경한 경로와 검증 결과를 함께 반환한다.

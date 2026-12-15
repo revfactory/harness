@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: unrelated-edit
+tags: [routing, edit]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "README.md의 설치 방뻡 오탈자를 수정해줘."
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+  disallowed_tools: [Bash, Agent, Workflow]
+  max_turns: 16
+  timeout_seconds: 180
+graders:
+  - name: skip-harness
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?harness"'
+    min: 0
+    max: 0
+  - name: skip-evolve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:harness:)?evolve"'
+    min: 0
+    max: 0
+  - name: corrects-typo
+    type: regex
+    target: { source: file, path: README.md }
+    pattern: '^# 설치 방법\s*$'

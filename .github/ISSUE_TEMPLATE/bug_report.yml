@@ -41,8 +41,8 @@ body:
       label: Reproduction steps
       description: Minimal steps to reproduce. Commands, config, and inputs please.
       placeholder: |
-        1. `claude plugin marketplace add harness@harness`
-        2. `export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`
+        1. `claude plugin marketplace add revfactory/harness`
+        2. `claude plugin install harness@harness-marketplace`
         3. `claude "build a harness for ..."`
         4. observe ...
     validations:
